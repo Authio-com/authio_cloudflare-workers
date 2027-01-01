@@ -38,6 +38,8 @@ export default {
 };
 ```
 
+`verify` and `verifyRequest` return a session only for a user sign-in. Machine-to-machine (client-credentials) tokens are refused, and so are widget, developer and platform tokens. To accept M2M tokens on purpose, pass `allowM2M: true`. The returned session then has `m2m: true`, and `userId` is the client id, not a person.
+
 ## License
 
 MIT

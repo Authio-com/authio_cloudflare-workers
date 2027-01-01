@@ -28,6 +28,8 @@ export interface Signer {
     /** Absolute exp (seconds). Overrides expiresIn — used to mint expired tokens. */
     exp?: number;
     alg?: string;
+    /** Extra claims, e.g. token_type or kind, to mint non-user tokens in tests. */
+    extra?: Record<string, unknown>;
   }): Promise<string>;
 }
 
@@ -50,6 +52,7 @@ export async function makeSigner(): Promise<Signer> {
         ...(opts.actRole ? { act_role: opts.actRole } : {}),
         ...(opts.sid ? { sid: opts.sid } : {}),
         ...(opts.projectId ? { project_id: opts.projectId } : {}),
+        ...(opts.extra ?? {}),
       })
         .setProtectedHeader({ alg: opts.alg ?? "EdDSA", kid: KID })
         .setSubject(opts.sub ?? "user_123")

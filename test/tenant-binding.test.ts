@@ -67,6 +67,62 @@ describe("AuthioWorker issuer/audience are always enforced", () => {
   });
 });
 
+describe("AuthioWorker token kinds", () => {
+  function worker(allowM2M?: boolean): AuthioWorker {
+    return new AuthioWorker({
+      apiUrl: API_URL,
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      projectId: "proj_victim",
+      allowM2M,
+    });
+  }
+
+  it("refuses a machine-to-machine token as a user session by default", async () => {
+    const byType = await signer.sign({
+      sub: "client_svc",
+      projectId: "proj_victim",
+      extra: { token_type: "m2m" },
+    });
+    const byUse = await signer.sign({
+      sub: "client_svc",
+      projectId: "proj_victim",
+      extra: { token_use: "m2m" },
+    });
+    expect(await worker().verify(byType)).toBeNull();
+    expect(await worker().verify(byUse)).toBeNull();
+  });
+
+  it("accepts a machine-to-machine token only with allowM2M, flagged as m2m", async () => {
+    const token = await signer.sign({
+      sub: "client_svc",
+      projectId: "proj_victim",
+      extra: { token_type: "m2m" },
+    });
+    const session = await worker(true).verify(token);
+    expect(session?.userId).toBe("client_svc");
+    expect(session?.m2m).toBe(true);
+  });
+
+  it("does not flag a user session as m2m", async () => {
+    const token = await signer.sign({ sub: "user_real", sid: "s1", projectId: "proj_victim" });
+    const session = await worker(true).verify(token);
+    expect(session?.m2m).toBe(false);
+  });
+
+  it("refuses widget, developer and platform tokens", async () => {
+    for (const kind of ["widget", "developer", "platform"]) {
+      const token = await signer.sign({
+        sub: "user_real",
+        sid: "s1",
+        projectId: "proj_victim",
+        extra: { kind },
+      });
+      expect(await worker(true).verify(token)).toBeNull();
+    }
+  });
+});
+
 describe("AuthioWorker tenant binding", () => {
   function worker(projectId?: string): AuthioWorker {
     return new AuthioWorker({

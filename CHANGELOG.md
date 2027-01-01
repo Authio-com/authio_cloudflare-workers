@@ -6,6 +6,9 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+- Machine-to-machine (client-credentials) tokens are no longer returned as user sessions. `verify` and `verifyRequest` return `null` for them unless `allowM2M: true` is set. With that option the session has `m2m: true` and `userId` is the client id. Widget, developer and platform tokens are refused too.
+
 ### Security
 - When `projectId` is configured, a token with no `project_id` claim is now
   rejected (previously accepted with a warning). Matches `@useauthio/node`.
