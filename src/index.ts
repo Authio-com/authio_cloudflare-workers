@@ -191,3 +191,9 @@ function safeDecode(value: string): string | null {
     return null; // malformed percent-encoding: treat as no cookie, never throw
   }
 }
+
+export {
+  createForwardAuth,
+  type ForwardAuth,
+  type ForwardAuthOptions,
+} from "./forward-auth";
