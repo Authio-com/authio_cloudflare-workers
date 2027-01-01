@@ -4,82 +4,35 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 # Fully automated npm publishing. Pushing a git tag like `v0.2.0` builds,
 # tests, and publishes this package to npm under the @useauthio scope.
 #
-# AUTH — org-level token:
-# `NODE_AUTH_TOKEN` reads `secrets.NPM_TOKEN`, which is expected to be a
-# single ORGANIZATION-level GitHub Actions secret shared by every
-# authio-com repo (Settings → Secrets and variables → Actions → New
-# organization secret). Missing release credentials fail the workflow.
+# Live browser-SDK conformance (authio_e2e-tests) cannot gate this workflow:
+# authio_cloudflare-workers is public while authio_e2e-tests is private, and GitHub rejects
+# reusable workflow calls across that visibility boundary. Conformance runs on
+# authio_e2e-tests (schedule / main) instead.
+#
+# AUTH — npm Trusted Publishing (OIDC, tokenless). No NPM_TOKEN, no OTP.
+# On npmjs.com the package must list this workflow as a Trusted Publisher
+# (Settings → Trusted Publisher → GitHub Actions):
+#   Organization/user: Authio-com
+#   Repository:        authio_cloudflare-workers
+#   Workflow filename: publish.yml
+#   Environment:       (blank)
 #
 # `--provenance` attaches a signed build-provenance attestation for
 # supply-chain transparency (npm shows a verified "Built and signed on
 # GitHub Actions" badge). It requires `id-token: write` (below) + a public
 # repo.
-#
-# ALTERNATIVE — npm Trusted Publishing (OIDC, tokenless):
-# npm supports keyless publishing via OIDC. To adopt it later, per package on
-# npmjs.com go to Settings → Trusted Publisher → GitHub Actions and register
-# repo `authio-com/<repo>` + workflow `publish.yml`. Then you can delete
-# NPM_TOKEN and the env/gating and keep only `id-token: write` +
-# `--provenance`. Until that's configured, the org-token path below is the
-# active mechanism.
 permissions:
   contents: read
   id-token: write
 
 jobs:
-  # CONFORMANCE GATE — a RED conformance run blocks this version's publish.
-  #
-  # Before npm publish, dispatch the cross-repo conformance matrix in
-  # authio_e2e-tests (the headless SDK matrix + OpenAPI contract checks that
-  # exercise THIS published SDK against the LIVE services) and block the
-  # release if it concludes failure. `publish` `needs` this job, so a red
-  # matrix means no publish.
-  #
-  # The cross-repo dispatch token and live conformance inputs are mandatory;
-  # inability to run the gate fails the release.
-  conformance-gate:
-    name: Conformance gate (authio_e2e-tests)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require a green conformance run before publishing
-        env:
-          GH_TOKEN: ${{ secrets.CONFORMANCE_DISPATCH_TOKEN }}
-          CONF_REPO: Authio-com/authio_e2e-tests
-          CONF_WORKFLOW: conformance.yml
-        run: |
-          set -euo pipefail
-          if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::CONFORMANCE_DISPATCH_TOKEN is required (actions:read+write on ${CONF_REPO})."
-            exit 1
-          fi
-          echo "Dispatching conformance matrix on ${CONF_REPO} (${CONF_WORKFLOW})…"
-          before=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          gh workflow run "${CONF_WORKFLOW}" --repo "${CONF_REPO}" --ref main
-          run_id=""
-          for _ in $(seq 1 30); do
-            sleep 6
-            run_id=$(gh run list --repo "${CONF_REPO}" --workflow "${CONF_WORKFLOW}" \
-              --event workflow_dispatch --limit 1 \
-              --json databaseId,createdAt \
-              -q "[.[] | select(.createdAt >= \"${before}\")][0].databaseId" || true)
-            if [ -n "${run_id}" ] && [ "${run_id}" != "null" ]; then break; fi
-          done
-          if [ -z "${run_id}" ] || [ "${run_id}" = "null" ]; then
-            echo "::error::Could not locate the dispatched conformance run on ${CONF_REPO}."
-            exit 1
-          fi
-          echo "Watching conformance run ${run_id} (a red run blocks publish)…"
-          gh run watch "${run_id}" --repo "${CONF_REPO}" --exit-status
-
   publish:
-    needs: [conformance-gate]
     runs-on: ubuntu-latest
-    env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -87,10 +40,17 @@ jobs:
       - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6.0.8
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          # 22 to match ci.yml — miniflare's undici needs newer Node
-          # (markAsUncloneable) and the workerd tests fail on 20.
+          # 22 to match ci.yml. The publish job was still on 20, which
+          # npm 12 refuses to run on ("Required: node ^22.22.2 || ..."),
+          # so the OIDC publish could not install a new enough npm.
           node-version: 22
-          registry-url: 'https://registry.npmjs.org'
+          # Deliberately no registry-url. It makes setup-node write an
+          # .npmrc (exported as NPM_CONFIG_USERCONFIG) containing
+          # _authToken=${NODE_AUTH_TOKEN}. With no token set that
+          # resolves to an empty credential, and npm sends it rather
+          # than falling back to OIDC — which surfaces as a bare
+          # 404 on PUT. Without the file, npm authenticates via the
+          # workflow's OIDC identity as intended.
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
@@ -101,13 +61,23 @@ jobs:
           else
             echo "no \"test\" script in package.json; skipping"
           fi
-      - name: Require npm publish credentials
+      # npm now refuses token publishes unless the token carries
+      # bypass-2FA, which cannot be created while the account has 2FA
+      # disabled — that policy is what broke every @useauthio release
+      # after the NPM_TOKEN rotation on 2026-09-10. Trusted publishing
+      # authenticates with the workflow's OIDC identity instead, so
+      # there is no token to hold, rotate, or leak.
+      #
+      # Two things this needs, both of which the old step defeated:
+      # npm skips OIDC entirely when NODE_AUTH_TOKEN is set, and OIDC
+      # landed in npm 11.5.1 — newer than the npm bundled with Node 22,
+      # and newer than pnpm's own support. So: no token in the env, and
+      # publish with an explicitly upgraded npm rather than pnpm.
+      - name: Publish to npm (OIDC trusted publishing)
         run: |
-          if [ -z "${NPM_TOKEN:-}" ]; then
-            echo "::error::NPM_TOKEN is required for a release tag"
+          npm install -g npm@latest
+          npm --version
+          if ! npm publish --provenance --access public; then
+            echo "::error::npm publish was rejected. Confirm the package has a Trusted Publisher on npmjs.com: org Authio-com, repo authio_cloudflare-workers, workflow publish.yml, environment blank."
             exit 1
           fi
-      - name: Publish to npm
-        run: pnpm publish --provenance --access public --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
