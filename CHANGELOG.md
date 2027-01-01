@@ -4,7 +4,7 @@ All notable changes to `@useauthio/cloudflare-workers` are documented here. This
 project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] — 2027-01-01
 
 ### Breaking
 - Machine-to-machine (client-credentials) tokens are no longer returned as user sessions. `verify` and `verifyRequest` return `null` for them unless `allowM2M: true` is set. With that option the session has `m2m: true` and `userId` is the client id. Widget, developer and platform tokens are refused too.
