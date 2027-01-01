@@ -28,6 +28,8 @@ export interface Signer {
     /** Absolute exp (seconds). Overrides expiresIn — used to mint expired tokens. */
     exp?: number;
     alg?: string;
+    /** Extra claims, e.g. token_type or kind, to mint non-user tokens in tests. */
+    extra?: Record<string, unknown>;
   }): Promise<string>;
 }
 
@@ -50,6 +52,7 @@ export async function makeSigner(): Promise<Signer> {
         ...(opts.actRole ? { act_role: opts.actRole } : {}),
         ...(opts.sid ? { sid: opts.sid } : {}),
         ...(opts.projectId ? { project_id: opts.projectId } : {}),
+        ...(opts.extra ?? {}),
       })
         .setProtectedHeader({ alg: opts.alg ?? "EdDSA", kid: KID })
         .setSubject(opts.sub ?? "user_123")
@@ -63,6 +66,19 @@ export async function makeSigner(): Promise<Signer> {
   };
 }
 
+const replies: { url: string; method: string; status: number; body: string; headers?: HeadersInit; seen?: (req: Request) => void }[] = [];
+
+/** Answer the next `method origin+path` fetch once. */
+export const fetchMock = {
+  get: (origin: string) => ({
+    intercept: ({ method, path, seen }: { method: string; path: string; seen?: (req: Request) => void }) => ({
+      reply: (status: number, body: string, init: { headers?: HeadersInit } = {}) => {
+        replies.push({ url: origin + path, method, status, body, headers: init.headers, seen });
+      },
+    }),
+  }),
+};
+
 /**
  * Intercept the JWKS fetch the SDK makes from inside workerd and reply with
  * `jwks`. Every call is answered so the (cached) remote-JWKS set may refetch
@@ -70,8 +86,15 @@ export async function makeSigner(): Promise<Signer> {
  */
 export function mockJwks(jwks: { keys: JWK[] }): void {
   const jwksUrl = new URL(JWKS_PATH, API_URL).href;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = input instanceof Request ? input.url : String(input);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const req = input instanceof Request ? input : new Request(String(input), init);
+    const url = req.url;
+    const i = replies.findIndex((r) => r.url === url && r.method === req.method);
+    if (i >= 0) {
+      const [r] = replies.splice(i, 1);
+      r!.seen?.(req);
+      return new Response(r!.body, { status: r!.status, headers: r!.headers });
+    }
     if (url !== jwksUrl) throw new Error(`unexpected outbound fetch: ${url}`);
     return new Response(JSON.stringify(jwks), {
       status: 200,
